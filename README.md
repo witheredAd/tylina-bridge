@@ -69,10 +69,13 @@ engine.send(EngineCmd::Compile {
 
 ## Screenshots
 
-<!-- Drop Winc / Tern screenshots into docs/screenshots/ and uncomment:
+### Winc (`cpui-render` — WYSIWYG + Focusless Inline Source Lens)
+
 ![Winc Typst WYSIWYG](docs/screenshots/winc-typst-wysiwyg.png)
-![Inline Source Lens](docs/screenshots/winc-source-lens.png)
--->
+
+### Stencil Tern (`stencil-gfx` — GPU WYSIWYG)
+
+![Tern Typst WYSIWYG](docs/screenshots/tern-typst-wysiwyg.png)
 
 ## Acknowledgments & Architecture Credits
 
