@@ -1,6 +1,6 @@
 # tylina-bridge
 
-UI-agnostic Rust bridge for native WYSIWYG [Typst](https://typst.app/) editing, currently backed by [`tylina-tinymist --serve`](https://tylina.github.io/).
+UI-agnostic Rust bridge for native WYSIWYG [Typst](https://typst.app/) editing, backed by the open-source (MIT) [`tylina-tinymist`](https://github.com/tylina/tylina/tree/main/crates/tylina-tinymist) crate — running either **directly in-process** (zero external binaries!) or as an optional external sidecar process.
 
 Built to be shared across native Rust editors with zero UI-framework dependencies — currently powering native Typst WYSIWYG views in forks of:
 
@@ -10,7 +10,10 @@ Built to be shared across native Rust editors with zero UI-framework dependencie
 ## Features
 
 - **Zero UI dependencies**: only depends on `png` and `serde_json`, `#![forbid(unsafe_code)]`.
-- **Pluggable backend trait (`TypstEngine`)**: ships with `SidecarEngine` (`tylina-tinymist --serve`), designed so an in-process Rust `typst` / `tinymist` backend or remote daemon can be swapped in without changing editor UI code.
+- **In-process or Sidecar (`TypstEngine`)**:
+  - `--features inproc`: links [`tylina-tinymist`](https://github.com/tylina/tylina/tree/main/crates/tylina-tinymist) (`tylina_tinymist::CompilerRuntime`) directly in-process on a background worker thread — **zero external binaries, zero pipes, cross-platform**.
+  - `--features sidecar` (default): featherweight build (`png` + `serde_json` only) talking to an external `tylina-tinymist --serve` binary.
+  - `tylina_bridge::spawn_default(wake)` automatically picks `InProcessEngine` when `inproc` is enabled, or `SidecarEngine` otherwise.
 - **Dual pixel formats**: `PixelFormat::StraightRgba8` (for CPU blitters like `cpui-render`) and `PixelFormat::PremulRgba8` (for GPU compositors like `stencil-gfx`).
 - **Normalized top-left geometry**: converts `tylina-tinymist`'s bottom-aligned coordinates into standard top-left Typst-point rectangles for carets, selection boxes, IME preedit boxes, and active element bounding boxes.
 - **Canonical-source editing primitives**:
@@ -21,7 +24,16 @@ Built to be shared across native Rust editors with zero UI-framework dependencie
 
 ## Quick Start
 
-Add `tylina-bridge` to your `Cargo.toml`:
+### In-Process Mode (Recommended — Zero External Binaries)
+
+```toml
+[dependencies]
+tylina-bridge = { git = "https://github.com/witheredAd/tylina-bridge", branch = "main", features = ["inproc"] }
+```
+
+> Note: until upstream `typst` 0.15.1 and `tylina-tinymist`'s `tinymist` fork are published to crates.io, mirror the `[patch.crates-io]` section from [`Cargo.toml`](Cargo.toml) in your root workspace `Cargo.toml`.
+
+### Sidecar Mode (Lightweight Build)
 
 ```toml
 [dependencies]
@@ -32,9 +44,9 @@ Spawn the background engine with your editor's event-loop wakeup closure:
 
 ```rust
 use std::path::Path;
-use tylina_bridge::{EngineCmd, PixelFormat, SidecarEngine, TypstEngine, WorkspaceSnapshot};
+use tylina_bridge::{EngineCmd, PixelFormat, WorkspaceSnapshot, spawn_default};
 
-let engine = SidecarEngine::spawn(|| {
+let engine = spawn_default(|| {
     // Wake your UI event loop to call `engine.try_recv()`.
 });
 
@@ -57,9 +69,11 @@ engine.send(EngineCmd::Compile {
 });
 ```
 
-## Runtime Prerequisite (`tylina-tinymist`)
+## Runtime Prerequisite (Sidecar Mode Only)
 
-`SidecarEngine` communicates with an external `tylina-tinymist --serve` binary (not bundled in this repository). `find_sidecar_binary()` searches, in order:
+In `inproc` mode, **no external binary is needed**.
+
+In `sidecar` mode, `SidecarEngine` communicates with an external `tylina-tinymist --serve` binary (not bundled in this repository). `find_sidecar_binary()` searches, in order:
 
 1. `TYLINA_BRIDGE_SIDECAR` (and legacy aliases `TYPST_WYSIWYG_SIDECAR`, `TERN_TYLINA_SIDECAR`, `WINC_TYLINA_SIDECAR`)
 2. Alongside the host executable (`tylina-tinymist`, `../Resources/tylina-tinymist`, `../Resources/runtime/tylina-tinymist`)

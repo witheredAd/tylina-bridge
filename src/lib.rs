@@ -739,6 +739,67 @@ pub trait TypstEngine: Send {
     fn try_recv(&self) -> Option<EngineEvent>;
 }
 
+/// Spawns the best available [`TypstEngine`] enabled at compile time:
+/// - [`InProcessEngine`] when built with the `inproc` feature (links `tylina-tinymist` directly
+///   in-process with zero external binaries);
+/// - [`SidecarEngine`] otherwise (spawns `tylina-tinymist --serve`).
+pub fn spawn_default(wake: impl Fn() + Send + Sync + 'static) -> Box<dyn TypstEngine> {
+    #[cfg(feature = "inproc")]
+    {
+        Box::new(InProcessEngine::spawn(wake))
+    }
+    #[cfg(not(feature = "inproc"))]
+    {
+        Box::new(SidecarEngine::spawn(wake))
+    }
+}
+
+/// In-process `tylina-tinymist` engine powered directly by
+/// `tylina_tinymist::CompilerRuntime` on a dedicated background worker thread.
+///
+/// Requires the `inproc` Cargo feature and needs zero external runtime binaries.
+#[cfg(feature = "inproc")]
+pub struct InProcessEngine {
+    tx: Sender<EngineCmd>,
+    rx: Receiver<EngineEvent>,
+}
+
+#[cfg(feature = "inproc")]
+impl InProcessEngine {
+    /// Spawns the background in-process worker thread, invoking `wake` whenever an
+    /// [`EngineEvent`] is pushed for the UI thread to drain.
+    pub fn spawn(wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+        let _ = thread::Builder::new()
+            .name("tylina-bridge-inproc".into())
+            .spawn(move || inproc_worker_loop(cmd_rx, ev_tx, wake));
+        Self {
+            tx: cmd_tx,
+            rx: ev_rx,
+        }
+    }
+}
+
+#[cfg(feature = "inproc")]
+impl TypstEngine for InProcessEngine {
+    fn send(&self, cmd: EngineCmd) {
+        let _ = self.tx.send(cmd);
+    }
+
+    fn try_recv(&self) -> Option<EngineEvent> {
+        self.rx.try_recv().ok()
+    }
+}
+
+#[cfg(feature = "inproc")]
+impl Drop for InProcessEngine {
+    fn drop(&mut self) {
+        let _ = self.tx.send(EngineCmd::Shutdown);
+    }
+}
+
 /// Persistent `tylina-tinymist --serve` sidecar engine.
 pub struct SidecarEngine {
     tx: Sender<EngineCmd>,
@@ -845,6 +906,89 @@ pub fn find_sidecar_binary() -> Option<PathBuf> {
     None
 }
 
+trait RequestBackend {
+    fn request(&mut self, workspace: &WorkspaceSnapshot, query: Value) -> Result<Value, RpcError>;
+}
+
+#[cfg(feature = "inproc")]
+struct InProcessRuntime {
+    runtime: tylina_tinymist::CompilerRuntime,
+    next_id: u64,
+}
+
+#[cfg(feature = "inproc")]
+impl Default for InProcessRuntime {
+    fn default() -> Self {
+        Self {
+            runtime: tylina_tinymist::CompilerRuntime::default(),
+            next_id: 1,
+        }
+    }
+}
+
+#[cfg(feature = "inproc")]
+impl RequestBackend for InProcessRuntime {
+    fn request(&mut self, workspace: &WorkspaceSnapshot, query: Value) -> Result<Value, RpcError> {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        let payload = json!({
+            "id": id,
+            "workspace": workspace.to_json(),
+            "query": query,
+        });
+        let line = serde_json::to_string(&payload)
+            .map_err(|e| RpcError::Io(format!("json encode: {e}")))?;
+        let val = self.runtime.serve(&line);
+        if let Some(err) = val.get("error").and_then(Value::as_str) {
+            return Err(RpcError::Remote(err.to_owned()));
+        }
+        val.get("result")
+            .cloned()
+            .ok_or_else(|| RpcError::Io("inproc response missing result".into()))
+    }
+}
+
+#[cfg(feature = "inproc")]
+fn inproc_worker_loop(
+    cmd_rx: Receiver<EngineCmd>,
+    ev_tx: Sender<EngineEvent>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+) {
+    let emit = |ev: EngineEvent| {
+        let _ = ev_tx.send(ev);
+        wake();
+    };
+    let mut runtime = InProcessRuntime::default();
+    let mut pending: Vec<EngineCmd> = Vec::new();
+
+    loop {
+        if pending.is_empty() {
+            match cmd_rx.recv() {
+                Ok(EngineCmd::Shutdown) | Err(_) => return,
+                Ok(cmd) => pending.push(cmd),
+            }
+        }
+        loop {
+            match cmd_rx.try_recv() {
+                Ok(EngineCmd::Shutdown) => return,
+                Ok(cmd) => pending.push(cmd),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return,
+            }
+        }
+        let coalesced = coalesce_batch(std::mem::take(&mut pending));
+        for cmd in coalesced {
+            match handle_cmd(&mut runtime, cmd, &emit, &cmd_rx, &mut pending) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(_err) => {
+                    runtime = InProcessRuntime::default();
+                }
+            }
+        }
+    }
+}
+
 struct SidecarProcess {
     child: Child,
     stdin: ChildStdin,
@@ -876,7 +1020,9 @@ impl SidecarProcess {
             next_id: 1,
         })
     }
+}
 
+impl RequestBackend for SidecarProcess {
     fn request(&mut self, workspace: &WorkspaceSnapshot, query: Value) -> Result<Value, RpcError> {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
@@ -1048,8 +1194,8 @@ fn poll_newer(cmd_rx: &Receiver<EngineCmd>, pending: &mut Vec<EngineCmd>) -> Opt
     }
 }
 
-fn handle_cmd(
-    proc: &mut SidecarProcess,
+fn handle_cmd<B: RequestBackend>(
+    proc: &mut B,
     cmd: EngineCmd,
     emit: &impl Fn(EngineEvent),
     cmd_rx: &Receiver<EngineCmd>,
@@ -1289,8 +1435,8 @@ fn handle_cmd(
     }
 }
 
-fn query_caret_pos(
-    proc: &mut SidecarProcess,
+fn query_caret_pos<B: RequestBackend>(
+    proc: &mut B,
     workspace: &WorkspaceSnapshot,
     offset: usize,
 ) -> Result<Option<CaretPosition>, String> {
@@ -1306,8 +1452,8 @@ fn query_caret_pos(
     }
 }
 
-fn query_selection_boxes(
-    proc: &mut SidecarProcess,
+fn query_selection_boxes<B: RequestBackend>(
+    proc: &mut B,
     workspace: &WorkspaceSnapshot,
     start_offset: usize,
     end_offset: usize,
@@ -1325,8 +1471,8 @@ fn query_selection_boxes(
     }
 }
 
-fn render_png_page(
-    proc: &mut SidecarProcess,
+fn render_png_page<B: RequestBackend>(
+    proc: &mut B,
     workspace: &WorkspaceSnapshot,
     generation: u64,
     page_index: usize,
@@ -1655,6 +1801,61 @@ mod tests {
         assert_eq!(unclosed.kind, SourceLensKind::InlineMath);
         assert!(!unclosed.closed);
         assert_eq!(unclosed.range, (6, 10));
+    }
+
+    #[cfg(feature = "inproc")]
+    #[test]
+    fn inproc_round_trip_compiles_chinese_and_math() {
+        let eng = InProcessEngine::spawn(|| {});
+        let ws = WorkspaceSnapshot::from_path(
+            Some(Path::new("/tmp/tylina-bridge-inproc-test.typ")),
+            1,
+            "= 内联编译测试\n\n中文与公式 $a^2 + b^2 = c^2$\n".into(),
+        );
+        eng.send(EngineCmd::Compile {
+            generation: 1,
+            workspace: ws,
+            render_pages: vec![0],
+            ppi: 144.0,
+            pixel_format: PixelFormat::StraightRgba8,
+            caret_offset: 5,
+            selection: Some((2, 8)),
+            preedit_range: None,
+            lens_range: None,
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let (mut layout, mut bitmap) = (false, false);
+        while Instant::now() < deadline && (!layout || !bitmap) {
+            if let Some(ev) = eng.try_recv() {
+                match ev {
+                    EngineEvent::LayoutReady {
+                        pages,
+                        caret,
+                        selection_boxes,
+                        ..
+                    } => {
+                        assert_eq!(pages.len(), 1);
+                        assert!(caret.is_some());
+                        assert!(!selection_boxes.is_empty());
+                        layout = true;
+                    }
+                    EngineEvent::PageBitmap(bmp) => {
+                        assert_eq!(bmp.format, PixelFormat::StraightRgba8);
+                        assert!(bmp.width > 100 && bmp.height > 100);
+                        assert_eq!(bmp.bytes.len(), (bmp.width * bmp.height * 4) as usize);
+                        bitmap = true;
+                    }
+                    EngineEvent::CompileError { message, .. } => {
+                        panic!("inproc compile error: {message}")
+                    }
+                    EngineEvent::EngineUnavailable(m) => panic!("unavailable: {m}"),
+                    _ => {}
+                }
+            } else {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert!(layout && bitmap);
     }
 
     #[test]

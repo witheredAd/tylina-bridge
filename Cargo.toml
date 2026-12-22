@@ -3,15 +3,52 @@ name = "tylina-bridge"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "UI-agnostic Rust bridge for native WYSIWYG Typst editing backed by tylina-tinymist."
+description = "UI-agnostic Rust bridge for native WYSIWYG Typst editing backed by tylina-tinymist (in-process or sidecar)."
 repository = "https://github.com/witheredAd/tylina-bridge"
 keywords = ["typst", "wysiwyg", "tylina", "tinymist", "editor"]
 categories = ["text-editors", "rendering"]
 
+[features]
+default = ["sidecar"]
+# Spawn an external `tylina-tinymist --serve` sidecar process.
+sidecar = []
+# Link `tylina-tinymist` directly in-process via `tylina_tinymist::CompilerRuntime`
+# (zero external binary required; downstream workspaces must mirror `[patch.crates-io]` below).
+inproc = ["dep:tylina-tinymist"]
+
 [dependencies]
 png = "0.18"
 serde_json = "1"
+tylina-tinymist = { git = "https://github.com/tylina/tylina.git", rev = "04ccfebcaf7d3c3bf19e234f4d95393247ffab23", optional = true }
 
 [workspace]
 
 [lints]
+
+# Upstream patches required by `tylina-tinymist` when building with `--features inproc`.
+[patch.crates-io]
+typst = { git = "https://github.com/Myriad-Dreamin/typst.git", tag = "tinymist/v0.15.1" }
+typst-bundle = { git = "https://github.com/Myriad-Dreamin/typst.git", tag = "tinymist/v0.15.1" }
+typst-eval = { git = "https://github.com/Myriad-Dreamin/typst.git", tag = "tinymist/v0.15.1" }
+typst-html = { git = "https://github.com/Myriad-Dreamin/typst.git", tag = "tinymist/v0.15.1" }
+typst-layout = { git = "https://github.com/Myriad-Dreamin/typst.git", tag = "tinymist/v0.15.1" }
+typst-library = { git = "https://github.com/Myriad-Dreamin/typst.git", tag = "tinymist/v0.15.1" }
+typst-macros = { git = "https://github.com/Myriad-Dreamin/typst.git", tag = "tinymist/v0.15.1" }
+typst-pdf = { git = "https://github.com/Myriad-Dreamin/typst.git", tag = "tinymist/v0.15.1" }
+typst-realize = { git = "https://github.com/Myriad-Dreamin/typst.git", tag = "tinymist/v0.15.1" }
+typst-render = { git = "https://github.com/Myriad-Dreamin/typst.git", tag = "tinymist/v0.15.1" }
+typst-svg = { git = "https://github.com/Myriad-Dreamin/typst.git", tag = "tinymist/v0.15.1" }
+typst-syntax = { git = "https://github.com/Myriad-Dreamin/typst.git", tag = "tinymist/v0.15.1" }
+typst-timing = { git = "https://github.com/Myriad-Dreamin/typst.git", tag = "tinymist/v0.15.1" }
+typst-utils = { git = "https://github.com/Myriad-Dreamin/typst.git", tag = "tinymist/v0.15.1" }
+typst-shim = { git = "https://github.com/tylina/tylina.git", rev = "04ccfebcaf7d3c3bf19e234f4d95393247ffab23" }
+typstyle-core = { git = "https://github.com/Myriad-Dreamin/typstyle.git", rev = "992f36112200bc0ea61df8a7c2af6d9ae56781dd" }
+tinymist-package = { git = "https://github.com/tylina/tylina.git", rev = "04ccfebcaf7d3c3bf19e234f4d95393247ffab23" }
+tinymist-project = { git = "https://github.com/tylina/tylina.git", rev = "04ccfebcaf7d3c3bf19e234f4d95393247ffab23" }
+tinymist-std = { git = "https://github.com/tylina/tylina.git", rev = "04ccfebcaf7d3c3bf19e234f4d95393247ffab23" }
+tinymist-task = { git = "https://github.com/tylina/tylina.git", rev = "04ccfebcaf7d3c3bf19e234f4d95393247ffab23" }
+tinymist-vfs = { git = "https://github.com/tylina/tylina.git", rev = "04ccfebcaf7d3c3bf19e234f4d95393247ffab23" }
+tinymist-world = { git = "https://github.com/tylina/tylina.git", rev = "04ccfebcaf7d3c3bf19e234f4d95393247ffab23" }
+phf_codegen = { git = "https://github.com/conradludgate/rust-phf", rev = "b6bba7216937ad4808c1a7097017aa88551a4463" }
+phf_generator = { git = "https://github.com/conradludgate/rust-phf", rev = "b6bba7216937ad4808c1a7097017aa88551a4463" }
+phf_shared = { git = "https://github.com/conradludgate/rust-phf", rev = "b6bba7216937ad4808c1a7097017aa88551a4463" }
